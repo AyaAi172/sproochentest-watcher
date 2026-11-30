@@ -9,6 +9,10 @@ on:
   schedule:
     - cron: "7 * * * *"
   workflow_dispatch:
+    inputs:
+      chained:
+        description: "Started automatically by the previous run"
+        default: "false"
 
 permissions:
   contents: write
@@ -33,7 +37,7 @@ jobs:
           PRIORITY_BEFORE: "2027-02-01"
           CHECK_SECONDS: "20"
           RUN_MINUTES: "340"
-          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.chained != 'true' }}
         run: |
           git config user.name "slot-watcher"
           git config user.email "slot-watcher@users.noreply.github.com"
@@ -206,4 +210,4 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run watch.yml --ref main -R "${{ github.repository }}"
+        run: gh workflow run watch.yml --ref main -R "${{ github.repository }}" -f chained=true
