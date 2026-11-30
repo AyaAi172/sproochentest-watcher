@@ -31,6 +31,7 @@ jobs:
           from datetime import date, datetime
           from html import escape
           from html.parser import HTMLParser
+          from zoneinfo import ZoneInfo
 
           URL = "https://myinl.inll.lu/exam/offer/sproochentest-8"
           NOT_OPEN = ("sold out", "registration closed", "closed", "complet")
@@ -67,10 +68,27 @@ jobs:
                       f"   {escape(s['time'])} · {escape(s['place'])}\n"
                       f"   status: <b>{escape(s['status'])}</b> · register by {escape(s['deadline'])}")
 
+          def tg(method, **params):
+              data = urllib.parse.urlencode(params).encode()
+              with urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/{method}", data, timeout=30) as r:
+                  return json.loads(r.read().decode())
+
           def send(text):
-              data = urllib.parse.urlencode({"chat_id": CHAT, "text": text, "parse_mode": "HTML",
-                                             "disable_web_page_preview": "true"}).encode()
-              urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/sendMessage", data, timeout=30)
+              tg("sendMessage", chat_id=CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true")
+
+          # did you send /status to the bot since the last check?
+          asked = False
+          try:
+              ups = tg("getUpdates", timeout=0).get("result", [])
+              for u in ups:
+                  m = u.get("message") or {}
+                  txt = (m.get("text") or "").strip().lower()
+                  if str(m.get("chat", {}).get("id")) == CHAT and txt.lstrip("/").startswith("status"):
+                      asked = True
+              if ups:
+                  tg("getUpdates", offset=ups[-1]["update_id"] + 1, timeout=0)  # mark as read
+          except Exception as e:
+              print("Could not read Telegram messages:", e)
 
           req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)"})
           html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
@@ -87,10 +105,20 @@ jobs:
           except Exception: old = None
 
           by_date = lambda s: d(s["date"])
-          if os.environ.get("MANUAL_RUN") == "true":
+          manual = os.environ.get("MANUAL_RUN") == "true"
+          if manual or asked:
               lst = "\n".join(f"{'✅' if bookable(s) else '❌'} {s['date']} {escape(s['name'])} – {escape(s['status'])}"
                               for s in sorted(now.values(), key=by_date))
-              send("✅ <b>Your Sproochentest watcher works!</b>\n\nRight now:\n" + lst)
+              n_open = sum(map(bookable, now.values()))
+              head = "✅ <b>Your Sproochentest watcher works!</b>" if manual else "📋 <b>Sproochentest status</b>"
+              summary = f"{n_open} bookable right now" if n_open else "Nothing bookable right now"
+              send(f"{head}\n{summary} · checked {datetime.now(ZoneInfo('Europe/Luxembourg')):%d/%m %H:%M}\n\n{lst}\n\n{URL}")
+          if manual:
+              try:
+                  tg("setMyCommands", commands=json.dumps([{"command": "status",
+                     "description": "Show all Sproochentest sessions now"}]))
+              except Exception as e:
+                  print("Could not set bot menu:", e)
 
           opened, new = [], []
           for name, s in now.items():
