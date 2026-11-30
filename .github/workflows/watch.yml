@@ -1,0 +1,123 @@
+name: Sproochentest slot watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: watcher
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the INLL page
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PRIORITY_BEFORE: "2027-02-01"
+          MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.parse, urllib.request
+          from datetime import date, datetime
+          from html import escape
+          from html.parser import HTMLParser
+
+          URL = "https://myinl.inll.lu/exam/offer/sproochentest-8"
+          NOT_OPEN = ("sold out", "registration closed", "closed", "complet")
+          TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
+          CHAT = os.environ["TELEGRAM_CHAT_ID"].strip()
+          PB = datetime.strptime(os.environ["PRIORITY_BEFORE"], "%Y-%m-%d").date()
+
+          class P(HTMLParser):
+              def __init__(s):
+                  super().__init__(); s.rows=[]; s.row=None; s.cell=None
+              def handle_starttag(s, t, a):
+                  if t == "tr": s.row = []
+                  elif t in ("td", "th") and s.row is not None: s.cell = []
+              def handle_endtag(s, t):
+                  if t in ("td", "th") and s.cell is not None:
+                      s.row.append(" ".join("".join(s.cell).split())); s.cell = None
+                  elif t == "tr" and s.row is not None:
+                      if s.row: s.rows.append(s.row)
+                      s.row = None
+              def handle_data(s, d):
+                  if s.cell is not None: s.cell.append(d)
+
+          def d(x):
+              try: return datetime.strptime(x, "%d/%m/%Y").date()
+              except ValueError: return date(2099, 1, 1)
+
+          def bookable(s):
+              st = s["status"].lower()
+              return bool(st) and not any(w in st for w in NOT_OPEN)
+
+          def line(s):
+              fire = "🔥 " if d(s["date"]) < PB else ""
+              return (f"{fire}<b>{escape(s['date'])}</b> – {escape(s['name'])}\n"
+                      f"   {escape(s['time'])} · {escape(s['place'])}\n"
+                      f"   status: <b>{escape(s['status'])}</b> · register by {escape(s['deadline'])}")
+
+          def send(text):
+              data = urllib.parse.urlencode({"chat_id": CHAT, "text": text, "parse_mode": "HTML",
+                                             "disable_web_page_preview": "true"}).encode()
+              urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/sendMessage", data, timeout=30)
+
+          req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)"})
+          html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+          p = P(); p.feed(html)
+          now = {}
+          for r in p.rows:
+              if len(r) >= 7 and r[0] and r[0].lower() != "session":
+                  now[r[0]] = dict(name=r[0], time=r[1], place=r[2], date=r[3] or r[4],
+                                   deadline=r[5], status=r[6])
+          if not now:
+              print("Could not read any sessions (site down or layout changed)."); sys.exit(0)
+
+          try: old = json.load(open("state.json"))
+          except Exception: old = None
+
+          by_date = lambda s: d(s["date"])
+          if os.environ.get("MANUAL_RUN") == "true":
+              lst = "\n".join(f"{'✅' if bookable(s) else '❌'} {s['date']} {escape(s['name'])} – {escape(s['status'])}"
+                              for s in sorted(now.values(), key=by_date))
+              send("✅ <b>Your Sproochentest watcher works!</b>\n\nRight now:\n" + lst)
+
+          opened, new = [], []
+          for name, s in now.items():
+              before = (old or {}).get(name)
+              if bookable(s) and (before is None or not bookable(before)):
+                  opened.append(s)
+              elif old is not None and before is None:
+                  new.append(s)
+          if opened:
+              send("🚨 <b>Sproochentest: places available!</b>\n\n"
+                   + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
+                   + f"\n\n👉 Register now: {URL}")
+          if new:
+              send("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
+                   + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
+
+          json.dump(now, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
+          print(f"{len(now)} sessions, {sum(map(bookable, now.values()))} bookable, "
+                f"alerts: {len(opened)} open / {len(new)} new")
+          PY
+
+      - name: Save what was seen
+        run: |
+          if [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "slot-watcher"
+            git config user.email "slot-watcher@users.noreply.github.com"
+            git add state.json
+            git commit -m "update state"
+            git push
+          fi
