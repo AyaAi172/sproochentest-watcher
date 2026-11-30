@@ -23,6 +23,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           PRIORITY_BEFORE: "2027-02-01"
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
@@ -37,6 +38,7 @@ jobs:
           NOT_OPEN = ("sold out", "registration closed", "closed", "complet")
           TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
           CHAT = os.environ["TELEGRAM_CHAT_ID"].strip()
+          CHANNEL = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()  # optional
           PB = datetime.strptime(os.environ["PRIORITY_BEFORE"], "%Y-%m-%d").date()
 
           class P(HTMLParser):
@@ -73,8 +75,15 @@ jobs:
               with urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/{method}", data, timeout=30) as r:
                   return json.loads(r.read().decode())
 
-          def send(text):
-              tg("sendMessage", chat_id=CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true")
+          def send(text, to=None):
+              tg("sendMessage", chat_id=to or CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true")
+
+          def alert(text):
+              # alerts go to you AND the channel (if set); /status and tests only go to you
+              send(text)
+              if CHANNEL:
+                  try: send(text, CHANNEL)
+                  except Exception as e: print("Could not post to channel:", e)
 
           # did you send /status to the bot since the last check?
           asked = False
@@ -113,6 +122,12 @@ jobs:
               head = "✅ <b>Your Sproochentest watcher works!</b>" if manual else "📋 <b>Sproochentest status</b>"
               summary = f"{n_open} bookable right now" if n_open else "Nothing bookable right now"
               send(f"{head}\n{summary} · checked {datetime.now(ZoneInfo('Europe/Luxembourg')):%d/%m %H:%M}\n\n{lst}\n\n{URL}")
+          if manual and CHANNEL:
+              try:
+                  send("👋 Sproochentest slot alerts are connected to this channel. "
+                       "You'll get a message here when a place opens up.", CHANNEL)
+              except Exception as e:
+                  print("Could not post to channel:", e)
           if manual:
               try:
                   tg("setMyCommands", commands=json.dumps([{"command": "status",
@@ -128,11 +143,11 @@ jobs:
               elif old is not None and before is None:
                   new.append(s)
           if opened:
-              send("🚨 <b>Sproochentest: places available!</b>\n\n"
+              alert("🚨 <b>Sproochentest: places available!</b>\n\n"
                    + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
                    + f"\n\n👉 Register now: {URL}")
           if new:
-              send("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
+              alert("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
                    + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
 
           json.dump(now, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
