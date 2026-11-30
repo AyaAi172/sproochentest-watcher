@@ -1,8 +1,13 @@
 name: Sproochentest slot watcher
 
+# Each run stays alive for ~5h40m and checks the INLL page every 20 seconds.
+# It also listens to Telegram the whole time, so /status is answered within seconds.
+# The hourly schedule queues the next run, so a new one starts as soon as the old one ends.
+# "Run workflow" (manual) starts one right away.
+
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "7 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -15,20 +20,24 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check the INLL page
+      - name: Watch the INLL page
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           PRIORITY_BEFORE: "2027-02-01"
+          CHECK_SECONDS: "20"
+          RUN_MINUTES: "340"
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          python3 - <<'PY'
-          import json, os, sys, urllib.parse, urllib.request
+          git config user.name "slot-watcher"
+          git config user.email "slot-watcher@users.noreply.github.com"
+          python3 -u - <<'PY'
+          import json, os, subprocess, time, urllib.parse, urllib.request
           from datetime import date, datetime
           from html import escape
           from html.parser import HTMLParser
@@ -38,8 +47,11 @@ jobs:
           NOT_OPEN = ("sold out", "registration closed", "closed", "complet")
           TOKEN = os.environ["TELEGRAM_BOT_TOKEN"].strip()
           CHAT = os.environ["TELEGRAM_CHAT_ID"].strip()
-          CHANNEL = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()  # optional
+          CHANNEL = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()
           PB = datetime.strptime(os.environ["PRIORITY_BEFORE"], "%Y-%m-%d").date()
+          EVERY = max(10, int(os.environ.get("CHECK_SECONDS", "20")))
+          END = time.time() + 60 * int(os.environ.get("RUN_MINUTES", "340"))
+          LUX = ZoneInfo("Europe/Luxembourg")
 
           class P(HTMLParser):
               def __init__(s):
@@ -64,103 +76,127 @@ jobs:
               st = s["status"].lower()
               return bool(st) and not any(w in st for w in NOT_OPEN)
 
+          by_date = lambda s: d(s["date"])
+
           def line(s):
               fire = "🔥 " if d(s["date"]) < PB else ""
               return (f"{fire}<b>{escape(s['date'])}</b> – {escape(s['name'])}\n"
                       f"   {escape(s['time'])} · {escape(s['place'])}\n"
                       f"   status: <b>{escape(s['status'])}</b> · register by {escape(s['deadline'])}")
 
-          def tg(method, **params):
+          def tg(method, http_timeout=30, **params):
               data = urllib.parse.urlencode(params).encode()
-              with urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/{method}", data, timeout=30) as r:
+              with urllib.request.urlopen(f"https://api.telegram.org/bot{TOKEN}/{method}", data,
+                                          timeout=http_timeout) as r:
                   return json.loads(r.read().decode())
 
           def send(text, to=None):
-              tg("sendMessage", chat_id=to or CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true")
+              try:
+                  tg("sendMessage", chat_id=to or CHAT, text=text, parse_mode="HTML",
+                     disable_web_page_preview="true")
+              except Exception as e:
+                  print("Telegram send failed:", e)
 
           def alert(text):
-              # alerts go to you AND the channel (if set); /status and tests only go to you
               send(text)
-              if CHANNEL:
-                  try: send(text, CHANNEL)
-                  except Exception as e: print("Could not post to channel:", e)
+              if CHANNEL: send(text, CHANNEL)
 
-          # did you send /status to the bot since the last check?
-          asked = False
-          try:
-              ups = tg("getUpdates", timeout=0).get("result", [])
-              for u in ups:
-                  m = u.get("message") or {}
-                  txt = (m.get("text") or "").strip().lower()
-                  if str(m.get("chat", {}).get("id")) == CHAT and txt.lstrip("/").startswith("status"):
-                      asked = True
-              if ups:
-                  tg("getUpdates", offset=ups[-1]["update_id"] + 1, timeout=0)  # mark as read
-          except Exception as e:
-              print("Could not read Telegram messages:", e)
+          def fetch():
+              req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)"})
+              html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+              p = P(); p.feed(html)
+              out = {}
+              for r in p.rows:
+                  if len(r) >= 7 and r[0] and r[0].lower() != "session":
+                      out[r[0]] = dict(name=r[0], time=r[1], place=r[2], date=r[3] or r[4],
+                                       deadline=r[5], status=r[6])
+              return out
 
-          req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)"})
-          html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
-          p = P(); p.feed(html)
-          now = {}
-          for r in p.rows:
-              if len(r) >= 7 and r[0] and r[0].lower() != "session":
-                  now[r[0]] = dict(name=r[0], time=r[1], place=r[2], date=r[3] or r[4],
-                                   deadline=r[5], status=r[6])
-          if not now:
-              print("Could not read any sessions (site down or layout changed)."); sys.exit(0)
-
-          try: old = json.load(open("state.json"))
-          except Exception: old = None
-
-          by_date = lambda s: d(s["date"])
-          manual = os.environ.get("MANUAL_RUN") == "true"
-          if manual or asked:
+          def summary(now, head):
               lst = "\n".join(f"{'✅' if bookable(s) else '❌'} {s['date']} {escape(s['name'])} – {escape(s['status'])}"
                               for s in sorted(now.values(), key=by_date))
-              n_open = sum(map(bookable, now.values()))
-              head = "✅ <b>Your Sproochentest watcher works!</b>" if manual else "📋 <b>Sproochentest status</b>"
-              summary = f"{n_open} bookable right now" if n_open else "Nothing bookable right now"
-              send(f"{head}\n{summary} · checked {datetime.now(ZoneInfo('Europe/Luxembourg')):%d/%m %H:%M}\n\n{lst}\n\n{URL}")
-          if manual and CHANNEL:
-              try:
-                  send("👋 Sproochentest slot alerts are connected to this channel. "
-                       "You'll get a message here when a place opens up.", CHANNEL)
-              except Exception as e:
-                  print("Could not post to channel:", e)
+              n = sum(map(bookable, now.values()))
+              return (f"{head}\n{(str(n) + ' bookable right now') if n else 'Nothing bookable right now'}"
+                      f" · checked {datetime.now(LUX):%d/%m %H:%M}\n\n{lst}\n\n{URL}")
+
+          def save_state(now):
+              json.dump(now, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
+              if subprocess.run(["git", "status", "--porcelain", "state.json"], capture_output=True,
+                                text=True).stdout.strip():
+                  subprocess.run(["git", "add", "state.json"])
+                  subprocess.run(["git", "commit", "-qm", "update state"])
+                  subprocess.run(["git", "pull", "-q", "--rebase", "-X", "theirs", "origin", "main"])
+                  subprocess.run(["git", "push", "-q"])
+
+          try: state = json.load(open("state.json"))
+          except Exception: state = None
+
+          manual = os.environ.get("MANUAL_RUN") == "true"
           if manual:
+              try: tg("setMyCommands", commands=json.dumps([{"command": "status",
+                      "description": "Show all Sproochentest sessions now"}]))
+              except Exception as e: print("Could not set bot menu:", e)
+
+          offset = None
+          now = {}
+          first = True
+          next_check = 0
+          while time.time() < END:
+              if time.time() >= next_check:
+                  next_check = time.time() + EVERY
+                  try:
+                      now = fetch()
+                  except Exception as e:
+                      print(datetime.now(LUX).strftime("%H:%M:%S"), "page error:", e); now = now or {}
+                  else:
+                      if now:
+                          opened, new = [], []
+                          for name, s in now.items():
+                              before = (state or {}).get(name)
+                              if bookable(s) and (before is None or not bookable(before)):
+                                  opened.append(s)
+                              elif state is not None and before is None:
+                                  new.append(s)
+                          if opened:
+                              alert("🚨 <b>Sproochentest: places available!</b>\n\n"
+                                    + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
+                                    + f"\n\n👉 Register now: {URL}")
+                          if new:
+                              alert("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
+                                    + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
+                          if first and manual:
+                              send(summary(now, "✅ <b>Watcher started</b> – checking every "
+                                                f"{EVERY}s for the next ~{int((END - time.time()) / 3600)}h"))
+                              if CHANNEL:
+                                  send("👋 Sproochentest slot alerts are connected to this channel. "
+                                       "You'll get a message here when a place opens up.", CHANNEL)
+                          if state != now:
+                              save_state(now)
+                          state = now
+                          print(datetime.now(LUX).strftime("%H:%M:%S"),
+                                f"{len(now)} sessions, {sum(map(bookable, now.values()))} bookable,"
+                                f" alerts {len(opened)}/{len(new)}")
+                  first = False
+
+              # wait for the next check by listening to Telegram (answers /status right away)
+              wait = int(max(1, min(50, next_check - time.time(), END - time.time())))
               try:
-                  tg("setMyCommands", commands=json.dumps([{"command": "status",
-                     "description": "Show all Sproochentest sessions now"}]))
+                  params = {"timeout": wait, "allowed_updates": json.dumps(["message"])}
+                  if offset is not None: params["offset"] = offset
+                  ups = tg("getUpdates", http_timeout=wait + 15, **params).get("result", [])
               except Exception as e:
-                  print("Could not set bot menu:", e)
-
-          opened, new = [], []
-          for name, s in now.items():
-              before = (old or {}).get(name)
-              if bookable(s) and (before is None or not bookable(before)):
-                  opened.append(s)
-              elif old is not None and before is None:
-                  new.append(s)
-          if opened:
-              alert("🚨 <b>Sproochentest: places available!</b>\n\n"
-                   + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
-                   + f"\n\n👉 Register now: {URL}")
-          if new:
-              alert("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
-                   + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
-
-          json.dump(now, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
-          print(f"{len(now)} sessions, {sum(map(bookable, now.values()))} bookable, "
-                f"alerts: {len(opened)} open / {len(new)} new")
+                  print("Telegram poll error:", e); time.sleep(5); continue
+              for u in ups:
+                  offset = u["update_id"] + 1
+                  m = u.get("message") or {}
+                  txt = (m.get("text") or "").strip().lower().lstrip("/")
+                  if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("status"):
+                      if now:
+                          send(summary(now, "📋 <b>Sproochentest status</b>"))
+                      else:
+                          send("📋 Couldn't read the INLL page just now. Will try again in a minute.")
+          if offset is not None:
+              try: tg("getUpdates", offset=offset, timeout=0)
+              except Exception: pass
+          print("Run finished – the next queued run takes over.")
           PY
-
-      - name: Save what was seen
-        run: |
-          if [ -n "$(git status --porcelain state.json)" ]; then
-            git config user.name "slot-watcher"
-            git config user.email "slot-watcher@users.noreply.github.com"
-            git add state.json
-            git commit -m "update state"
-            git push
-          fi
