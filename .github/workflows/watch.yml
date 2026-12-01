@@ -60,15 +60,18 @@ jobs:
 
           class P(HTMLParser):
               def __init__(s):
-                  super().__init__(); s.rows=[]; s.row=None; s.cell=None
+                  super().__init__(); s.rows=[]; s.row=None; s.cell=None; s.href=""
               def handle_starttag(s, t, a):
-                  if t == "tr": s.row = []
+                  if t == "tr": s.row = []; s.href = ""
                   elif t in ("td", "th") and s.row is not None: s.cell = []
+                  elif t == "a" and s.cell is not None:
+                      h = dict(a).get("href") or ""
+                      if h and not h.startswith(("#", "javascript")): s.href = h
               def handle_endtag(s, t):
                   if t in ("td", "th") and s.cell is not None:
                       s.row.append(" ".join("".join(s.cell).split())); s.cell = None
                   elif t == "tr" and s.row is not None:
-                      if s.row: s.rows.append(s.row)
+                      if s.row: s.rows.append(s.row + [s.href])
                       s.row = None
               def handle_data(s, d):
                   if s.cell is not None: s.cell.append(d)
@@ -85,9 +88,11 @@ jobs:
 
           def line(s):
               fire = "🔥 " if d(s["date"]) < PB else ""
+              go = (f"\n   👉 <a href=\"{escape(s['link'])}\">Register for this date</a>"
+                    if bookable(s) and s.get("link") else "")
               return (f"{fire}<b>{escape(s['date'])}</b> – {escape(s['name'])}\n"
                       f"   {escape(s['time'])} · {escape(s['place'])}\n"
-                      f"   status: <b>{escape(s['status'])}</b> · register by {escape(s['deadline'])}")
+                      f"   status: <b>{escape(s['status'])}</b> · register by {escape(s['deadline'])}{go}")
 
           def tg(method, http_timeout=30, **params):
               data = urllib.parse.urlencode(params).encode()
@@ -112,9 +117,10 @@ jobs:
               p = P(); p.feed(html)
               out = {}
               for r in p.rows:
-                  if len(r) >= 7 and r[0] and r[0].lower() != "session":
+                  if len(r) >= 8 and r[0] and r[0].lower() != "session":
                       out[r[0]] = dict(name=r[0], time=r[1], place=r[2], date=r[3] or r[4],
-                                       deadline=r[5], status=r[6])
+                                       deadline=r[5], status=r[6],
+                                       link=urllib.parse.urljoin(URL, r[-1]) if r[-1] else "")
               return out
 
           def summary(now, head):
@@ -165,7 +171,7 @@ jobs:
                           if opened:
                               alert("🚨 <b>Sproochentest: places available!</b>\n\n"
                                     + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
-                                    + f"\n\n👉 Register now: {URL}")
+                                    + f"\n\nFull list: {URL}")
                           if new:
                               alert("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
                                     + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
