@@ -72,21 +72,41 @@ jobs:
                       print("Could not look up username:", e)
               return CALL_USER
 
-          def place_call(text):
+          def place_call(text, tries=4):
+              # CallMeBot is a free shared service: when busy ("FLOOD") or called twice within
+              # 65 s it skips the call, so wait and try again.
               who = call_user()
               if not who:
                   return "no Telegram @username set"
               q = urllib.parse.urlencode({"user": who, "text": text[:250],
                                           "lang": "en-GB-Standard-B", "rpt": "3", "cc": "missed"})
-              try:
-                  body = urllib.request.urlopen(f"https://api.callmebot.com/start.php?{q}",
-                                                timeout=40).read().decode("utf-8", "replace")
-                  plain = " ".join(re.sub(r"<[^>]+>", " ", body).split())[:300]
-                  print("CallMeBot:", plain)
-                  return plain
-              except Exception as e:
-                  print("Call failed:", e)
-                  return f"error: {e}"
+              plain = ""
+              for n in range(1, tries + 1):
+                  try:
+                      body = urllib.request.urlopen(f"https://api.callmebot.com/start.php?{q}",
+                                                    timeout=60).read().decode("utf-8", "replace")
+                      body = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", body)
+                      plain = " ".join(re.sub(r"<[^>]+>", " ", body).split())
+                      plain = plain[plain.find("Checking"):] if "Checking" in plain else plain
+                      plain = plain.split("End.")[0][:400]
+                  except Exception as e:
+                      plain = f"error: {e}"
+                  print(f"CallMeBot try {n}:", plain)
+                  busy = any(w in plain for w in ("FLOOD", "65 seconds", "busy", "error:"))
+                  if not busy or n == tries:
+                      return plain
+                  time.sleep(75)
+              return plain
+
+          def call_async(text, report=False):
+              import threading
+              def run():
+                  res = place_call(text)
+                  if report:
+                      ok = "Autorization OK" in res and "FLOOD" not in res and "Error" not in res
+                      send(("✅ Call placed – your phone should be ringing.\n\n" if ok else
+                            "⚠️ The call didn't go through.\n\n") + "CallMeBot said: " + escape(res))
+              threading.Thread(target=run, daemon=True).start()
 
           def ring(sessions):
               # phone call when a place opens, at most one every 5 minutes
@@ -99,7 +119,7 @@ jobs:
               def say(s):
                   x = d(s["date"]); return f"{x.day} {months[x.month - 1]}"
               dates = ", ".join(say(s) for s in sessions[:3])
-              place_call(f"Sproochentest place open: {dates}. Register now. Check Telegram for the link.")
+              call_async(f"Sproochentest place open: {dates}. Register now. Check Telegram for the link.")
 
           class P(HTMLParser):
               def __init__(s):
@@ -247,11 +267,9 @@ jobs:
                   m = u.get("message") or {}
                   txt = (m.get("text") or "").strip().lower().lstrip("/")
                   if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("testcall"):
-                      send("📞 Calling you now… (can take up to a minute)")
-                      res = place_call("This is a test call from your Sproochentest slot alert. "
-                                       "If your phone rang, everything works.")
-                      send("CallMeBot answered: " + escape(res) + "\n\nIf it says you need to authorize, open "
-                           "@CallMeBot_txtbot, tap Start, then send /testcall again.")
+                      send("📞 Calling you now… If CallMeBot is busy I'll keep retrying for a few minutes.")
+                      call_async("This is a test call from your Sproochentest slot alert. "
+                                 "If your phone rang, everything works.", report=True)
                       continue
                   if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("status"):
                       if now:
