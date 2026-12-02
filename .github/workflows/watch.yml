@@ -1,6 +1,6 @@
 name: Sproochentest slot watcher
 
-# Each run stays alive for ~5h40m and checks the INLL page every 20 seconds.
+# Each run stays alive for ~5h40m and checks the INLL page every 5 s on weekday office hours, 15 s otherwise.
 # It also listens to Telegram the whole time, so /status is answered within seconds.
 # At the end, each run starts the next one itself (the hourly schedule is only a backup).
 # "Run workflow" (manual) starts one right away.
@@ -36,7 +36,8 @@ jobs:
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           PRIORITY_BEFORE: "2027-02-01"
-          CHECK_SECONDS: "20"
+          CHECK_SECONDS: "15"       # nights and weekends
+          FAST_SECONDS: "5"         # weekdays 07:30-18:30 (when INLL releases places)
           RUN_MINUTES: "340"
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.chained != 'true' }}
         run: |
@@ -55,7 +56,16 @@ jobs:
           CHAT = os.environ["TELEGRAM_CHAT_ID"].strip()
           CHANNEL = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()
           PB = datetime.strptime(os.environ["PRIORITY_BEFORE"], "%Y-%m-%d").date()
-          EVERY = max(10, int(os.environ.get("CHECK_SECONDS", "20")))
+          SLOW = max(5, int(os.environ.get("CHECK_SECONDS", "15")))
+          FAST = max(3, int(os.environ.get("FAST_SECONDS", "5")))
+          backoff_until = 0.0
+
+          def interval():
+              if time.time() < backoff_until:
+                  return 60                      # INLL pushed back: be gentle for a while
+              n = datetime.now(ZoneInfo("Europe/Luxembourg"))
+              busy = n.weekday() < 5 and (7, 30) <= (n.hour, n.minute) < (18, 30)
+              return FAST if busy else SLOW
           END = time.time() + 60 * int(os.environ.get("RUN_MINUTES", "340"))
           LUX = ZoneInfo("Europe/Luxembourg")
           CALL_USER = os.environ.get("CALLMEBOT_USER", "").strip()  # optional: ring your phone
@@ -217,11 +227,14 @@ jobs:
           next_check = 0
           while time.time() < END:
               if time.time() >= next_check:
-                  next_check = time.time() + EVERY
+                  next_check = time.time() + interval()
                   try:
                       now = fetch()
                   except Exception as e:
                       print(datetime.now(LUX).strftime("%H:%M:%S"), "page error:", e); now = now or {}
+                      if getattr(e, "code", None) in (403, 429, 503):
+                          backoff_until = time.time() + 600
+                          print("INLL is limiting requests - slowing down for 10 minutes")
                   else:
                       if now:
                           opened, new = [], []
@@ -237,12 +250,10 @@ jobs:
                                     + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
                                     + f"\n\nFull list: {URL}")
                               ring(opened)
-                          if new:
-                              alert("🆕 <b>New Sproochentest session(s) listed</b>\n\n"
-                                    + "\n\n".join(line(s) for s in sorted(new, key=by_date)) + f"\n\n{URL}")
+                          # new dates that aren't bookable yet are not announced (only bookable ones are)
                           if first and manual:
                               send(summary(now, "✅ <b>Watcher started</b> – checking every "
-                                                f"{EVERY}s for the next ~{int((END - time.time()) / 3600)}h"))
+                                                f"{FAST}s (weekday daytime) / {SLOW}s (other times)"))
                               if CHANNEL:
                                   send("👋 Sproochentest slot alerts are connected to this channel. "
                                        "You'll get a message here when a place opens up.", CHANNEL)
