@@ -43,7 +43,7 @@ jobs:
           git config user.name "slot-watcher"
           git config user.email "slot-watcher@users.noreply.github.com"
           python3 -u - <<'PY'
-          import json, os, subprocess, time, urllib.parse, urllib.request
+          import json, os, re, subprocess, time, urllib.parse, urllib.request
           from datetime import date, datetime
           from html import escape
           from html.parser import HTMLParser
@@ -61,10 +61,37 @@ jobs:
           CALL_USER = os.environ.get("CALLMEBOT_USER", "").strip()  # optional: ring your phone
           last_call = 0.0
 
+          def call_user():
+              # use the CALLMEBOT_USER secret if set, otherwise your Telegram @username
+              global CALL_USER
+              if not CALL_USER:
+                  try:
+                      un = tg("getChat", chat_id=CHAT).get("result", {}).get("username")
+                      if un: CALL_USER = "@" + un
+                  except Exception as e:
+                      print("Could not look up username:", e)
+              return CALL_USER
+
+          def place_call(text):
+              who = call_user()
+              if not who:
+                  return "no Telegram @username set"
+              q = urllib.parse.urlencode({"user": who, "text": text[:250],
+                                          "lang": "en-GB-Standard-B", "rpt": "3", "cc": "missed"})
+              try:
+                  body = urllib.request.urlopen(f"https://api.callmebot.com/start.php?{q}",
+                                                timeout=40).read().decode("utf-8", "replace")
+                  plain = " ".join(re.sub(r"<[^>]+>", " ", body).split())[:300]
+                  print("CallMeBot:", plain)
+                  return plain
+              except Exception as e:
+                  print("Call failed:", e)
+                  return f"error: {e}"
+
           def ring(sessions):
-              # Telegram voice call via CallMeBot, at most one every 5 minutes
+              # phone call when a place opens, at most one every 5 minutes
               global last_call
-              if not CALL_USER or time.time() - last_call < 300:
+              if time.time() - last_call < 300:
                   return
               last_call = time.time()
               months = ["January","February","March","April","May","June","July","August",
@@ -72,14 +99,7 @@ jobs:
               def say(s):
                   x = d(s["date"]); return f"{x.day} {months[x.month - 1]}"
               dates = ", ".join(say(s) for s in sessions[:3])
-              text = f"Sproochentest place open: {dates}. Register now. Check Telegram for the link."
-              q = urllib.parse.urlencode({"user": CALL_USER, "text": text[:250],
-                                          "lang": "en-GB-Standard-B", "rpt": "3", "cc": "missed"})
-              try:
-                  urllib.request.urlopen(f"https://api.callmebot.com/start.php?{q}", timeout=25).read()
-                  print("Phone call requested")
-              except Exception as e:
-                  print("Call failed:", e)
+              place_call(f"Sproochentest place open: {dates}. Register now. Check Telegram for the link.")
 
           class P(HTMLParser):
               def __init__(s):
@@ -166,10 +186,10 @@ jobs:
           except Exception: state = None
 
           manual = os.environ.get("MANUAL_RUN") == "true"
-          if manual:
-              try: tg("setMyCommands", commands=json.dumps([{"command": "status",
-                      "description": "Show all Sproochentest sessions now"}]))
-              except Exception as e: print("Could not set bot menu:", e)
+          try: tg("setMyCommands", commands=json.dumps([
+                  {"command": "status", "description": "Show all Sproochentest sessions now"},
+                  {"command": "testcall", "description": "Ring my phone once as a test"}]))
+          except Exception as e: print("Could not set bot menu:", e)
 
           offset = None
           now = {}
@@ -226,6 +246,13 @@ jobs:
                   offset = u["update_id"] + 1
                   m = u.get("message") or {}
                   txt = (m.get("text") or "").strip().lower().lstrip("/")
+                  if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("testcall"):
+                      send("📞 Calling you now… (can take up to a minute)")
+                      res = place_call("This is a test call from your Sproochentest slot alert. "
+                                       "If your phone rang, everything works.")
+                      send("CallMeBot answered: " + escape(res) + "\n\nIf it says you need to authorize, open "
+                           "@CallMeBot_txtbot, tap Start, then send /testcall again.")
+                      continue
                   if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("status"):
                       if now:
                           send(summary(now, "📋 <b>Sproochentest status</b>"))
