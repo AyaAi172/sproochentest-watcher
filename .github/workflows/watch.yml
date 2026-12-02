@@ -1,6 +1,6 @@
 name: Sproochentest slot watcher
 
-# Each run stays alive for ~5h40m and checks the INLL page every 5 s on weekday office hours, 15 s otherwise.
+# Each run stays alive for ~5h40m and checks the INLL page every 3 s on weekday office hours, 15 s otherwise.
 # It also listens to Telegram the whole time, so /status is answered within seconds.
 # At the end, each run starts the next one itself (the hourly schedule is only a backup).
 # "Run workflow" (manual) starts one right away.
@@ -37,7 +37,7 @@ jobs:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           PRIORITY_BEFORE: "2027-02-01"
           CHECK_SECONDS: "15"       # nights and weekends
-          FAST_SECONDS: "5"         # weekdays 07:30-18:30 (when INLL releases places)
+          FAST_SECONDS: "3"         # weekdays 07:30-18:30 (when INLL releases places)
           RUN_MINUTES: "340"
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.chained != 'true' }}
         run: |
@@ -250,7 +250,12 @@ jobs:
                                     + "\n\n".join(line(s) for s in sorted(opened, key=by_date))
                                     + f"\n\nFull list: {URL}")
                               ring(opened)
-                          # new dates that aren't bookable yet are not announced (only bookable ones are)
+                          if new:
+                              # a new date usually shows "closed" for a few seconds before it opens
+                              alert("⏳ <b>Get ready – new date just listed</b> (not open yet)\n\n"
+                                    + "\n".join(f"• {escape(s['date'])} – {escape(s['name'])}"
+                                                 for s in sorted(new, key=by_date))
+                                    + f"\n\nOpen the list now and refresh: {URL}")
                           if first and manual:
                               send(summary(now, "✅ <b>Watcher started</b> – checking every "
                                                 f"{FAST}s (weekday daytime) / {SLOW}s (other times)"))
