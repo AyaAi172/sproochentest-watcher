@@ -1,6 +1,6 @@
 name: Sproochentest slot watcher
 
-# Each run stays alive for ~5h40m and checks the INLL page every 3 s on weekday office hours, 15 s otherwise.
+# Each run stays alive for ~5h40m and checks the INLL page every 1 s on weekday office hours, 15 s otherwise.
 # It also listens to Telegram the whole time, so /status is answered within seconds.
 # At the end, each run starts the next one itself (the hourly schedule is only a backup).
 # "Run workflow" (manual) starts one right away.
@@ -37,7 +37,7 @@ jobs:
           CALLMEBOT_USER: ${{ secrets.CALLMEBOT_USER }}
           PRIORITY_BEFORE: "2027-02-01"
           CHECK_SECONDS: "15"       # nights and weekends
-          FAST_SECONDS: "3"         # weekdays 07:30-18:30 (when INLL releases places)
+          FAST_SECONDS: "1"         # weekdays 07:30-18:30 (when INLL releases places)
           RUN_MINUTES: "340"
           MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.chained != 'true' }}
         run: |
@@ -57,7 +57,7 @@ jobs:
           CHANNEL = os.environ.get("TELEGRAM_CHANNEL_ID", "").strip()
           PB = datetime.strptime(os.environ["PRIORITY_BEFORE"], "%Y-%m-%d").date()
           SLOW = max(5, int(os.environ.get("CHECK_SECONDS", "15")))
-          FAST = max(3, int(os.environ.get("FAST_SECONDS", "5")))
+          FAST = max(1.0, float(os.environ.get("FAST_SECONDS", "1")))
           backoff_until = 0.0
 
           def interval():
@@ -66,7 +66,7 @@ jobs:
               n = datetime.now(ZoneInfo("Europe/Luxembourg"))
               busy = n.weekday() < 5 and (7, 30) <= (n.hour, n.minute) < (18, 30)
               return FAST if busy else SLOW
-          END = time.time() + 60 * int(os.environ.get("RUN_MINUTES", "340"))
+          END = time.time() + 60 * float(os.environ.get("RUN_MINUTES", "340"))
           LUX = ZoneInfo("Europe/Luxembourg")
           CALL_USER = os.environ.get("CALLMEBOT_USER", "").strip()  # optional: ring your phone
           last_call = 0.0
@@ -184,9 +184,36 @@ jobs:
               send(text)
               if CHANNEL: send(text, CHANNEL)
 
+          import gzip, http.client
+          HOST, PATH = urllib.parse.urlsplit(URL).netloc, urllib.parse.urlsplit(URL).path
+          conn = None
+
+          class PageError(Exception):
+              def __init__(self, code): super().__init__(f"HTTP {code}"); self.code = code
+
+          def get_page():
+              # one kept-alive HTTPS connection instead of a new handshake every second
+              global conn
+              for attempt in (1, 2):
+                  try:
+                      if conn is None:
+                          conn = http.client.HTTPSConnection(HOST, timeout=20)
+                      conn.request("GET", PATH, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)",
+                                                         "Accept-Encoding": "gzip", "Connection": "keep-alive"})
+                      r = conn.getresponse(); body = r.read()
+                      if r.status != 200: raise PageError(r.status)
+                      if r.getheader("Content-Encoding", "") == "gzip": body = gzip.decompress(body)
+                      return body.decode("utf-8", "replace")
+                  except PageError:
+                      raise
+                  except Exception:
+                      try: conn.close()
+                      except Exception: pass
+                      conn = None
+                      if attempt == 2: raise
+
           def fetch():
-              req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 (personal slot alert)"})
-              html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+              html = get_page()
               p = P(); p.feed(html)
               out = {}
               for r in p.rows:
@@ -203,14 +230,33 @@ jobs:
               return (f"{head}\n{(str(n) + ' bookable right now') if n else 'Nothing bookable right now'}"
                       f" · checked {datetime.now(LUX):%d/%m %H:%M}\n\n{lst}\n\n{URL}")
 
-          def save_state(now):
-              json.dump(now, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
-              if subprocess.run(["git", "status", "--porcelain", "state.json"], capture_output=True,
-                                text=True).stdout.strip():
-                  subprocess.run(["git", "add", "state.json"])
-                  subprocess.run(["git", "commit", "-qm", "update state"])
-                  subprocess.run(["git", "pull", "-q", "--rebase", "-X", "theirs", "origin", "main"])
-                  subprocess.run(["git", "push", "-q"])
+          import threading
+          git_lock = threading.Lock()
+
+          latest = {"state": None}
+
+          def _save(_snapshot):
+              with git_lock:
+                  written = None
+                  while latest["state"] is not None and latest["state"] != written:
+                      snapshot = latest["state"]      # always write the newest list
+                      json.dump(snapshot, open("state.json", "w"), ensure_ascii=False, indent=1, sort_keys=True)
+                      if subprocess.run(["git", "status", "--porcelain", "state.json"], capture_output=True,
+                                        text=True).stdout.strip():
+                          subprocess.run(["git", "add", "state.json"])
+                          subprocess.run(["git", "commit", "-qm", "update state"])
+                          subprocess.run(["git", "pull", "-q", "--rebase", "-X", "theirs", "origin", "main"])
+                          subprocess.run(["git", "push", "-q"])
+                      written = snapshot
+
+          def save_state(now, wait=False):
+              # saving to GitHub takes seconds, so do it in the background and never block checking
+              latest["state"] = json.loads(json.dumps(now))
+              if git_lock.locked() and not wait:
+                  return                              # a save is running; it will pick up this list
+              t = threading.Thread(target=_save, args=(None,), daemon=True)
+              t.start()
+              if wait: t.join(60)
 
           try: state = json.load(open("state.json"))
           except Exception: state = None
@@ -225,6 +271,35 @@ jobs:
           now = {}
           first = True
           next_check = 0
+          stop_tg = threading.Event()
+
+          def telegram_loop():
+              # answers /status and /testcall within a second or two, separately from the page checks
+              global offset
+              while not stop_tg.is_set() and time.time() < END:
+                  try:
+                      params = {"timeout": 25, "allowed_updates": json.dumps(["message"])}
+                      if offset is not None: params["offset"] = offset
+                      ups = tg("getUpdates", http_timeout=40, **params).get("result", [])
+                  except Exception as e:
+                      print("Telegram poll error:", e); time.sleep(5); continue
+                  for u in ups:
+                      offset = u["update_id"] + 1
+                      m = u.get("message") or {}
+                      if str(m.get("chat", {}).get("id")) != CHAT:
+                          continue
+                      txt = (m.get("text") or "").strip().lower().lstrip("/")
+                      if txt.startswith("testcall"):
+                          send("📞 Calling you now… If CallMeBot is busy I'll keep retrying for a few minutes.")
+                          call_async("This is a test call from your Sproochentest slot alert. "
+                                     "If your phone rang, everything works.", report=True)
+                      elif txt.startswith("status"):
+                          if now:
+                              send(summary(now, "📋 <b>Sproochentest status</b>"))
+                          else:
+                              send("📋 Couldn't read the INLL page just now. Will try again shortly.")
+
+          threading.Thread(target=telegram_loop, daemon=True).start()
           while time.time() < END:
               if time.time() >= next_check:
                   next_check = time.time() + interval()
@@ -270,28 +345,10 @@ jobs:
                                 f" alerts {len(opened)}/{len(new)}")
                   first = False
 
-              # wait for the next check by listening to Telegram (answers /status right away)
-              wait = int(max(1, min(50, next_check - time.time(), END - time.time())))
-              try:
-                  params = {"timeout": wait, "allowed_updates": json.dumps(["message"])}
-                  if offset is not None: params["offset"] = offset
-                  ups = tg("getUpdates", http_timeout=wait + 15, **params).get("result", [])
-              except Exception as e:
-                  print("Telegram poll error:", e); time.sleep(5); continue
-              for u in ups:
-                  offset = u["update_id"] + 1
-                  m = u.get("message") or {}
-                  txt = (m.get("text") or "").strip().lower().lstrip("/")
-                  if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("testcall"):
-                      send("📞 Calling you now… If CallMeBot is busy I'll keep retrying for a few minutes.")
-                      call_async("This is a test call from your Sproochentest slot alert. "
-                                 "If your phone rang, everything works.", report=True)
-                      continue
-                  if str(m.get("chat", {}).get("id")) == CHAT and txt.startswith("status"):
-                      if now:
-                          send(summary(now, "📋 <b>Sproochentest status</b>"))
-                      else:
-                          send("📋 Couldn't read the INLL page just now. Will try again in a minute.")
+              # sleep until the next check (Telegram commands are handled by their own thread)
+              time.sleep(max(0.05, min(next_check, END) - time.time()))
+          stop_tg.set()
+          if now: save_state(now, wait=True)
           if offset is not None:
               try: tg("getUpdates", offset=offset, timeout=0)
               except Exception: pass
