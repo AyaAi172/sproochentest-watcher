@@ -107,6 +107,15 @@
   "status": "Registration closed",
   "time": "vun 10:00 bis 12:00 Auer"
  },
+ "2027-05-27-Do": {
+  "date": "27/05/2027",
+  "deadline": "27/11/2026",
+  "link": "",
+  "name": "2027-05-27-Do",
+  "place": "INLL Glacis",
+  "status": "Registration closed",
+  "time": "vun 10:00 bis 12:00 Auer"
+ },
  "Suspens": {
   "date": "01/01/2099",
   "deadline": "18/08/2025",
