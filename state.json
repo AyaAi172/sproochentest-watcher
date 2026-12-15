@@ -44,6 +44,15 @@
   "status": "Sign in / Register",
   "time": "vun 10:00 bis 12:00 Auer"
  },
+ "2027-03-18-Do (Belval)": {
+  "date": "18/03/2027",
+  "deadline": "25/12/2026",
+  "link": "https://myinl.inll.lu/web/login?redirect=/exam/offer/8",
+  "name": "2027-03-18-Do (Belval)",
+  "place": "INLL Belval",
+  "status": "Sign in / Register",
+  "time": "vun 12:00 bis 14:00 Auer"
+ },
  "Suspens": {
   "date": "01/01/2099",
   "deadline": "18/08/2025",
