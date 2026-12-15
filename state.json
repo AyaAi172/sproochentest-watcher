@@ -80,6 +80,15 @@
   "status": "Sign in / Register",
   "time": "vun 12:00 bis 16:00 Auer"
  },
+ "2027-04-28-Me": {
+  "date": "28/04/2027",
+  "deadline": "15/12/2026",
+  "link": "https://myinl.inll.lu/web/login?redirect=/exam/offer/8",
+  "name": "2027-04-28-Me",
+  "place": "INLL Glacis",
+  "status": "Sign in / Register",
+  "time": "vun 12:00 bis 16:00 Auer"
+ },
  "Suspens": {
   "date": "01/01/2099",
   "deadline": "18/08/2025",
