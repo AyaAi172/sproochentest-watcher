@@ -35,6 +35,15 @@
   "status": "Sold Out",
   "time": "vun 14:00 bis 16:00 Auer"
  },
+ "2027-03-17-Me": {
+  "date": "17/03/2027",
+  "deadline": "21/12/2026",
+  "link": "",
+  "name": "2027-03-17-Me",
+  "place": "INLL Glacis",
+  "status": "Registration closed",
+  "time": "vun 12:00 bis 16:00 Auer"
+ },
  "2027-03-18-Do": {
   "date": "18/03/2027",
   "deadline": "25/12/2026",
