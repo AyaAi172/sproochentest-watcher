@@ -56,19 +56,19 @@
  "2027-04-12-Me": {
   "date": "12/04/2027",
   "deadline": "15/01/2027",
-  "link": "https://myinl.inll.lu/web/login?redirect=/exam/offer/8",
+  "link": "",
   "name": "2027-04-12-Me",
   "place": "INLL Glacis",
-  "status": "Sign in / Register",
+  "status": "Sold Out",
   "time": "vun 09:00 bis 16:00 Auer"
  },
  "2027-05-24-Me": {
   "date": "24/05/2027",
   "deadline": "15/01/2027",
-  "link": "",
+  "link": "https://myinl.inll.lu/web/login?redirect=/exam/offer/8",
   "name": "2027-05-24-Me",
   "place": "INLL Glacis",
-  "status": "Sold Out",
+  "status": "Sign in / Register",
   "time": "vun 09:00 bis 16:00 Auer"
  },
  "Suspens": {
