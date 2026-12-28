@@ -107,6 +107,15 @@
   "status": "Sign in / Register",
   "time": "vun 14:00 bis 16:00 Auer"
  },
+ "2027-05-13-Do (Belval)": {
+  "date": "13/05/2027",
+  "deadline": "27/11/2026",
+  "link": "",
+  "name": "2027-05-13-Do (Belval)",
+  "place": "INLL Belval",
+  "status": "Registration closed",
+  "time": "vun 12:00 bis 14:00 Auer"
+ },
  "2027-05-24-Me": {
   "date": "24/05/2027",
   "deadline": "15/01/2027",
