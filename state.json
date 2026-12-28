@@ -107,6 +107,15 @@
   "status": "Sold Out",
   "time": "vun 09:00 bis 16:00 Auer"
  },
+ "2027-06-15-De2": {
+  "date": "15/06/2027",
+  "deadline": "14/12/2026",
+  "link": "",
+  "name": "2027-06-15-De2",
+  "place": "INLL Glacis",
+  "status": "Registration closed",
+  "time": "vun 14:00 bis 16:00 Auer"
+ },
  "Suspens": {
   "date": "01/01/2099",
   "deadline": "18/08/2025",
