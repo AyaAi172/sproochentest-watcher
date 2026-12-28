@@ -62,6 +62,15 @@
   "status": "Registration closed",
   "time": "vun 12:00 bis 14:00 Auer"
  },
+ "2027-03-23-De2": {
+  "date": "23/03/2027",
+  "deadline": "10/12/2026",
+  "link": "",
+  "name": "2027-03-23-De2",
+  "place": "INLL Glacis",
+  "status": "Registration closed",
+  "time": "vun 14:00 bis 16:00 Auer"
+ },
  "2027-04-12-Me": {
   "date": "12/04/2027",
   "deadline": "15/01/2027",
