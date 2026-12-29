@@ -44,6 +44,15 @@
   "status": "Registration closed",
   "time": "vun 12:00 bis 16:00 Auer"
  },
+ "2027-03-18-Do": {
+  "date": "18/03/2027",
+  "deadline": "25/12/2026",
+  "link": "",
+  "name": "2027-03-18-Do",
+  "place": "INLL Glacis",
+  "status": "Registration closed",
+  "time": "vun 10:00 bis 12:00 Auer"
+ },
  "2027-03-18-Do (Belval)": {
   "date": "18/03/2027",
   "deadline": "22/12/2026",
